@@ -24,6 +24,7 @@ from control.deployment_resources import (
     assess as assess_resources,
     authorization as resource_authorization,
     authorize as authorize_resources,
+    parse_auto_start,
     release as release_resources,
 )
 
@@ -81,7 +82,8 @@ def device_path(serial):
 def settings(params):
     if params is None:
         params = {}
-    if not isinstance(params, dict) or set(params) - {"modelProvider", "modelSize"}:
+    if not isinstance(params, dict) or set(params) - {"modelProvider",
+        "autoStart", "modelSize"}:
         raise HTTPException(400, "Unsupported model parameter")
     provider = params.get("modelProvider", "modelscope")
     if provider not in ("modelscope", "huggingface"):
@@ -276,9 +278,9 @@ def base_requirements(uid, serial, params, prepared=False):
     }
 
 
-def requirements(uid, serial, params, prepared=False):
+def requirements(uid, serial, params, prepared=False, auto_start=True):
     return assess_resources(
-        base_requirements(uid, serial, params, prepared), uid, serial, host, device_path, service_id(uid)
+        base_requirements(uid, serial, params, prepared), uid, serial, host, device_path, service_id(uid), auto_start=auto_start
     )
 
 
@@ -292,6 +294,7 @@ def validate_request(body):
         "stopProtected",
         "protectedProcessIds",
         "modelProvider",
+        "autoStart",
     }
     if set(body) - allowed or body.get("mode", "realtime-voice") != "realtime-voice":
         raise HTTPException(400, "Unsupported deployment field or mode")
@@ -740,11 +743,12 @@ def deploy_service(uid, rid, event, serial, rt, model_root):
 
 def run(rid, event):
     record = copy.deepcopy(RECORDS[rid])
+    auto_start = bool(record.get("autoStart", True))
     uid, serial, params = record["userId"], record["serialNumber"], record["parameters"]
     created = False
     try:
         check(event)
-        req = requirements(uid, serial, params)
+        req = requirements(uid, serial, params, auto_start=auto_start)
         authorize_resources(req, record)
         caps = host(uid, "GET", "/capabilities")
         if caps.get("artifactDownloader") != "aria2" or not caps.get("capabilities", {}).get("artifactDownload"):
@@ -774,6 +778,22 @@ def run(rid, event):
             {"packageId": PACKAGE, "serviceId": record["serviceId"]},
             timeout=300,
         )
+        if not auto_start:
+            check(event)
+            try:
+                usage = host(uid, "GET", device_path(serial) + "/services/" + quote(record["serviceId"]) + "/resources")
+            except Exception:
+                usage = {}
+            disk_bytes = usage.get("diskUsageBytes") or (rt.get("size", 0) if isinstance(rt, dict) else 0)
+            reclaim_bytes = usage.get("reclaimableBytes") or disk_bytes
+            address = str(ipaddress.ip_address(d["ip"]))
+            address = "[" + address + "]" if ":" in address else address
+            update(rid, status="stopped", phase="stopped", progress=100, phaseProgress=100,
+                   hasService=True, apiUrl=f"http://{address}:{PORT}", apiAccessible=False, finishedAt=now(),
+                   diskUsageBytes=disk_bytes, reclaimableBytes=reclaim_bytes,
+                   diskUsageEstimated=not bool(usage.get("diskUsageBytes")),
+                   message="模型已下载部署完成（未启动）", error="")
+            return
         release_resources(uid, serial, params, record, requirements, host, device_path, check, event, update, rid)
         check(event)
         update(rid, hasService=True)
@@ -818,7 +838,7 @@ def run(rid, event):
             JOBS.pop(rid, None)
 
 
-def launch(uid, serial, params, retry=None, approval=None):
+def launch(uid, serial, params, retry=None, approval=None, auto_start=True):
     params = settings(params)
     with LOCK:
         if any(r["serialNumber"] == serial and r["status"] in ACTIVE for r in RECORDS.values()):
@@ -836,6 +856,7 @@ def launch(uid, serial, params, retry=None, approval=None):
             "modelId": model_for(params)["modelId"],
             "mode": "realtime-voice",
             "parameters": params,
+            "autoStart": bool(auto_start),
             "status": "queued",
             "phase": "queued",
             "progress": 0,
@@ -941,7 +962,7 @@ def descriptor():
                 "networkDriveReuse": True,
                 "unifiedProgress": True,
                 "cancelDeployment": True,
-                "restartStopped": True,
+                "restartStopped": True, "deployWithoutStart": True,
                 "modelResources": True,
                 "piAgentConfig": False,
                 "runtimeModelDownload": True,
@@ -1011,12 +1032,12 @@ def list_devices(request: Request):
 
 
 @app.get("/api/v1/deployments/requirements")
-def preflight(request: Request, serialNumber: str, modelProvider: str = "modelscope", modelSize: str = "4B-Flash"):
+def preflight(request: Request, serialNumber: str, modelProvider: str = "modelscope", modelSize: str = "4B-Flash", autoStart: str | None = None):
     return translated(
         sanitize(
             requirements(
                 user(request), safe_id(serialNumber), settings({"modelProvider": modelProvider, "modelSize": modelSize})
-            )
+            , auto_start=parse_auto_start(autoStart, True))
         )
     )
 
@@ -1032,6 +1053,7 @@ def listing(request: Request):
 def create(request: Request, body: dict):
     validate_request(body)
     approval = resource_authorization(body)
+    auto_start = parse_auto_start(body.get("autoStart"), True)
     uid = user(request)
     params = settings(body.get("parameters"))
     serials = body.get("serialNumbers") or [body.get("serialNumber")]
@@ -1039,9 +1061,9 @@ def create(request: Request, body: dict):
         raise HTTPException(400, "Select 1–4 devices")
     serials = list(dict.fromkeys(safe_id(s) for s in serials))
     for serial in serials:
-        req = requirements(uid, serial, params)
+        req = requirements(uid, serial, params, auto_start=auto_start)
         authorize_resources(req, approval)
-    return {"records": [launch(uid, serial, params, approval=approval) for serial in serials]}
+    return {"records": [launch(uid, serial, params, approval=approval, auto_start=auto_start) for serial in serials]}
 
 
 @app.get("/api/v1/deployments/{rid}")
@@ -1083,7 +1105,8 @@ def retry(request: Request, rid: str, body: dict = None):
         if record["status"] != "failed":
             raise HTTPException(409, "Only failed deployments can be retried")
     validate_action(body, record)
-    return launch(uid, record["serialNumber"], record["parameters"], retry=rid, approval=resource_authorization(body or record))
+    auto_start = parse_auto_start((body or {}).get("autoStart"), record.get("autoStart", True))
+    return launch(uid, record["serialNumber"], record["parameters"], retry=rid, approval=resource_authorization(body or record), auto_start=auto_start)
 
 
 @app.post("/api/v1/deployments/{rid}/stop")

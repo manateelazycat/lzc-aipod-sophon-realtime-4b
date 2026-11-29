@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 # Fixed, anonymously verified controller delivery. Model downloads belong to Host.
-BUNDLE_SHA='dd98acde1dc337f8b7a9e7611f07821dabf20a3071c08060ecf2223d72edea59'
-BUNDLE_SIZE='35939357'
-MS_URL='https://modelscope.cn/models/manateelazycat/Sophon-Realtime-4B-Flash-AIPod/resolve/754c34cf8d72093dc410bad49ec843b804711629/control/sophon-realtime-4b-control-0.1.1.tar.gz'
-HF_URL='https://huggingface.co/manateelazycat/Sophon-Realtime-4B-Flash-AIPod-HF/resolve/918a8b7a555480bb39e5278b8309d08894ffb4af/control/sophon-realtime-4b-control-0.1.1.tar.gz'
+BUNDLE_SHA='d8926f2b2dab7910cfff78480be0d72b5afae7e376f05c53ddce86788b2b0738'
+BUNDLE_SIZE='35674940'
+MS_URL='https://modelscope.cn/models/manateelazycat/Sophon-Realtime-4B-Flash-AIPod/resolve/78e3aad85cd4976716d43742e78aec5bb9963219/control/sophon-realtime-4b-control-0.1.3.tar.gz'
+HF_URL='https://huggingface.co/manateelazycat/Sophon-Realtime-4B-Flash-AIPod-HF/resolve/285dabcddbfa0c505c097077bde2a9bec903206f/control/sophon-realtime-4b-control-0.1.3.tar.gz'
 DATA_ROOT="${SOPHON_REALTIME_DATA_DIR:-/lzcapp/var/sophon-realtime-4b}"
 CACHE="$DATA_ROOT/control-plane"
 ROOT="$CACHE/$BUNDLE_SHA"
